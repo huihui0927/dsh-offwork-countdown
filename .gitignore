@@ -1,10 +1,9 @@
-# runtime personal data
 desktop/settings.json
-desktop/error.log
+desktop/status.json
+desktop/run.log
+desktop/crash.log
 desktop/selftest.json
-desktop/selftest.png
-
-# build / debug leftovers
+desktop/selftest*.png
 node_modules/
 *.log
 preview/

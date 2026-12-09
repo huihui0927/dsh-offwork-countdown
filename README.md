@@ -5,7 +5,7 @@
 | 形态 | 说明 |
 |---|---|
 | **DSH 插件** | 装进 DeepSeek Harness，在输入框下方显示胶囊；另有一个桌面悬浮的小女仆，举牌显示剩余时间，可拖动 / 缩放 / 隐藏 |
-| **桌面独立版** | `desktop/` 里的 WPF 挂件，不依赖 DSH，双击即用，透明无边框、始终置顶；收起后缩成 60px 圆头像，`Ctrl+Alt+H` 随时开关 |
+| **桌面独立版** | `desktop/` 里的原生 exe 挂件（.NET/WPF，单文件 33KB），不依赖 DSH，双击即用，透明无边框、始终置顶；收起后缩成 60px 圆头像，`Ctrl+Alt+H` 随时开关 |
 
 支持 8 小时 / 8.5 小时工作制、跨夜班次（22:00 + 8.5h → 次日 06:30 下班）、下班后显示加班时长。
 
@@ -62,7 +62,7 @@ dsh plugin add link:<本仓库路径> --profile desktop
 │   ├── test-core.cjs    逻辑单元测试（node 直接跑）
 │   ├── cutout.cjs       从原画抠图（去白底 + 羽化）
 │   └── make-assets.cjs  生成 pet.webp / face.webp
-└── desktop/             桌面独立版（WPF + PowerShell）
+└── desktop/             桌面独立版（C# + WPF，编译好的 exe + 源码 + 编译脚本）
 ```
 
 ## 开发
@@ -86,13 +86,13 @@ node tools/make-assets.cjs
 - 时间窗口：`startOn(day, clock)` + `activeWindow(now)` 先试昨天的窗口再试今天的，跨夜自然正确
 - 悬浮层是页面级 `position:fixed`，z-index 2147482000，`pointer-events` 只在形象上开启，不挡页面点击
 - 缩放用一个 CSS 变量 `--owc-scale` 驱动所有尺寸，避免各元素单独换算
-- 桌面版用 .NET WPF：`AllowsTransparency` + `Topmost` + `ShowInTaskbar=false`，再用 `SetWindowPos(HWND_TOPMOST)` 兜住 Electron 宿主抢 z 序的问题
+- 桌面版是 C# 写的原生 WPF 程序：`AllowsTransparency` + `Topmost` + `ShowInTaskbar=false`，再用 `SetWindowPos(HWND_TOPMOST)` 兜住 Electron 宿主抢 z 序的问题；用系统自带 `csc.exe` 编译，单文件 33KB
 
 ## 已知限制
 
 - 网页版悬浮层是**页面级**的：最小化 DSH 会一起消失；桌面版不是「壁纸层」窗口，`Win+D` 时会一起被收起
 - 形象是 PNG + 阴影 + 视差的伪 3D，不是可旋转的 3D 模型
-- 桌面版依赖 Windows 自带的 PowerShell 5.1 与 .NET Framework 4.8
+- 桌面版依赖 .NET Framework 4.8（Win10 1903+/Win11 自带），不需要 PowerShell/Node
 
 ## License
 
