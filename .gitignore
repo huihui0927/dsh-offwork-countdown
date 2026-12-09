@@ -1,8 +1,10 @@
-# 运行时个人数据
+# runtime personal data
 desktop/settings.json
 desktop/error.log
+desktop/selftest.json
+desktop/selftest.png
 
-# 构建/调试残留
+# build / debug leftovers
 node_modules/
 *.log
 preview/

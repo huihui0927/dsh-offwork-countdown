@@ -1,5 +1,6 @@
 ﻿# 下班倒计时 · 桌面小女仆（独立于 DSH 的 WPF 小挂件）
 # 透明无边框窗口 + 置顶 + 可拖动 + 托盘 + 右键菜单
+param([switch]$SelfTest)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName PresentationFramework
 Add-Type -AssemblyName PresentationCore
@@ -100,6 +101,19 @@ function Save-Config($cfg) {
   ($out | ConvertTo-Json) | Set-Content -Path $ConfigPath -Encoding UTF8
 }
 
+$script:SingleMutex = New-Object System.Threading.Mutex($false, 'Local\DshOffWorkPet_Mutex')
+$script:IsFirst = $true
+try { $script:IsFirst = $script:SingleMutex.WaitOne(0) } catch { $script:IsFirst = $true }
+if (-not $script:IsFirst -and -not $SelfTest) {
+  try {
+    $ev = [System.Threading.EventWaitHandle]::OpenExisting('Local\DshOffWorkPet_Show')
+    $ev.Set() | Out-Null
+    $ev.Dispose()
+  } catch { }
+  exit 0
+}
+$script:ShowEvent = New-Object System.Threading.EventWaitHandle($false, [System.Threading.EventResetMode]::AutoReset, 'Local\DshOffWorkPet_Show')
+
 $script:Cfg = Read-Config
 $script:Size = [double]$script:Cfg.size
 
@@ -165,6 +179,52 @@ function Apply-Size {
   $win.UpdateLayout()
 }
 
+function Hide-Widget {
+  $win.Hide()
+  Try-Balloon
+}
+
+function Show-Widget {
+  $win.Show()
+  $win.Activate()
+  try {
+    $hs = (New-Object System.Windows.Interop.WindowInteropHelper($win)).Handle
+    [OwpTop]::SetWindowPos($hs, [IntPtr](-1), 0, 0, 0, 0, 0x0013) | Out-Null
+  } catch { }
+}
+
+function Toggle-Widget {
+  if ($win.IsVisible) { Hide-Widget } else { Show-Widget }
+}
+
+$script:BalloonShown = $false
+function Try-Balloon {
+  if ($script:BalloonShown) { return }
+  $script:BalloonShown = $true
+  try {
+    $tray.BalloonTipTitle = '下班小女仆已收进托盘'
+    $tray.BalloonTipText = '在任务栏右下角的「^」里能找到我，双击唤回；也可以按 Ctrl+Alt+H 直接切换。'
+    $tray.BalloonTipIcon = [System.Windows.Forms.ToolTipIcon]::Info
+    $tray.ShowBalloonTip(5000)
+  } catch { }
+}
+
+function Save-Size {
+  $script:Cfg.size = $script:Size
+  $script:Cfg.x = $win.Left
+  $script:Cfg.y = $win.Top
+  Save-Config $script:Cfg
+}
+
+function Resize-By([double]$deltaDip) {
+  $want = (250.0 * [double]$script:Size + $deltaDip) / 250.0
+  $script:Size = Clamp-Size $want
+  $rootScale.ScaleX = $script:Size
+  $rootScale.ScaleY = $script:Size
+  $win.UpdateLayout()
+  Clamp-ToScreen
+}
+
 function Get-Size {
   $w = $win.ActualWidth; $h = $win.ActualHeight
   if (-not ($w -gt 0)) { $w = 250 * $script:Size }
@@ -175,10 +235,10 @@ function Get-Size {
 function Clamp-ToScreen {
   $wa = [System.Windows.SystemParameters]::WorkArea
   $d = Get-Size
-  if ($win.Left -lt $wa.Left - 40) { $win.Left = $wa.Left }
-  if ($win.Top -lt $wa.Top - 20) { $win.Top = $wa.Top }
-  if ($win.Left + $d.W -gt $wa.Right + 40) { $win.Left = $wa.Right - $d.W }
-  if ($win.Top + $d.H -gt $wa.Bottom + 40) { $win.Top = $wa.Bottom - $d.H }
+  if ($win.Left -lt $wa.Left) { $win.Left = $wa.Left }
+  if ($win.Top -lt $wa.Top) { $win.Top = $wa.Top }
+  if ($win.Left + $d.W -gt $wa.Right) { $win.Left = $wa.Right - $d.W }
+  if ($win.Top + $d.H -gt $wa.Bottom) { $win.Top = $wa.Bottom - $d.H }
   if ($win.Left -ne $win.Left) { $win.Left = $wa.Right - $d.W - 24 }
   if ($win.Top -ne $win.Top) { $win.Top = $wa.Bottom - $d.H - 24 }
 }
@@ -330,8 +390,13 @@ function Show-Menu([object]$sender, [object]$e) {
 
   $miHide = New-Object System.Windows.Controls.MenuItem
   $miHide.Header = '收进托盘'
-  $miHide.Add_Click({ Guard { $win.Hide() } })
+  $miHide.Add_Click({ Guard { Hide-Widget } })
   $menu.Items.Add($miHide) | Out-Null
+
+  $miTip = New-Object System.Windows.Controls.MenuItem
+  $miTip.Header = '提示：拖动右下角小三角可缩放'
+  $miTip.IsEnabled = $false
+  $menu.Items.Add($miTip) | Out-Null
 
   $miExit = New-Object System.Windows.Controls.MenuItem
   $miExit.Header = '退出'
@@ -345,18 +410,31 @@ function Show-Menu([object]$sender, [object]$e) {
 
 # ---------- 托盘 ----------
 $tray = New-Object System.Windows.Forms.NotifyIcon
-$tray.Icon = [System.Drawing.SystemIcons]::Application
+try {
+  $trayBmp = New-Object System.Drawing.Bitmap 32, 32
+  $trayG = [System.Drawing.Graphics]::FromImage($trayBmp)
+  $trayG.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+  $trayG.Clear([System.Drawing.Color]::Transparent)
+  $traySrc = [System.Drawing.Image]::FromFile($PetPath)
+  $trayG.DrawImage($traySrc, (New-Object System.Drawing.Rectangle 1, 1, 30, 30), (New-Object System.Drawing.Rectangle 110, 40, 190, 190), [System.Drawing.GraphicsUnit]::Pixel)
+  $trayG.Dispose()
+  $traySrc.Dispose()
+  $trayHIcon = $trayBmp.GetHicon()
+  $tray.Icon = [System.Drawing.Icon]::FromHandle($trayHIcon)
+} catch {
+  $tray.Icon = [System.Drawing.SystemIcons]::Application
+}
 $tray.Text = '下班小女仆'
 $tray.Visible = $true
 $trayMenu = New-Object System.Windows.Forms.ContextMenuStrip
 $miShow = $trayMenu.Items.Add('显示 / 隐藏')
-$miShow.Add_Click({ Guard { if ($win.IsVisible) { $win.Hide() } else { $win.Show(); $win.Activate() } } })
+$miShow.Add_Click({ Guard { Toggle-Widget } })
 $miTraySet = $trayMenu.Items.Add('设置上班时间…')
 $miTraySet.Add_Click({ Guard { $win.Show(); $win.Activate(); $v = Show-Time-Dialog; if ($null -ne $v) { Set-Start ([string]$v) | Out-Null } } })
 $miTrayExit = $trayMenu.Items.Add('退出')
 $miTrayExit.Add_Click({ Guard { $win.Close() } })
 $tray.ContextMenuStrip = $trayMenu
-$tray.Add_DoubleClick({ Guard { $win.Show(); $win.Activate() } })
+$tray.Add_DoubleClick({ Guard { Show-Widget } })
 
 # ---------- 交互 ----------
 $win.Add_MouseLeftButtonDown({
@@ -366,7 +444,68 @@ $win.Add_MouseLeftButtonDown({
     } catch { }
   })
 $win.Add_MouseRightButtonUp({ Show-Menu $win $null })
+
+# ---------- 右下角拖拽缩放 ----------
+$outerGrid = New-Object System.Windows.Controls.Grid
+$win.Content = $null
+$outerGrid.Children.Add($rootEl) | Out-Null
+$grip = New-Object System.Windows.Controls.Border
+$grip.Width = 30
+$grip.Height = 30
+$grip.CornerRadius = [System.Windows.CornerRadius]::new(8, 0, 8, 0)
+$grip.HorizontalAlignment = [System.Windows.HorizontalAlignment]::Right
+$grip.VerticalAlignment = [System.Windows.VerticalAlignment]::Bottom
+$grip.Background = [System.Windows.Media.BrushConverter]::new().ConvertFromString('#33FFFFFF')
+$grip.Cursor = [System.Windows.Input.Cursors]::SizeNWSE
+$grip.ToolTip = '拖动这个角可以缩放（滚轮也行）'
+$grip.Opacity = 0.35
+$gripMark = New-Object System.Windows.Shapes.Path
+$gripMark.Data = [System.Windows.Media.Geometry]::Parse('M 9,30 L 30,9 M 19,30 L 30,19')
+$gripMark.Stroke = [System.Windows.Media.BrushConverter]::new().ConvertFromString('#3E5F8F')
+$gripMark.StrokeThickness = 2.5
+$gripMark.HorizontalAlignment = [System.Windows.HorizontalAlignment]::Left
+$gripMark.VerticalAlignment = [System.Windows.VerticalAlignment]::Top
+$gripMark.StrokeStartLineCap = [System.Windows.Media.PenLineCap]::Round
+$gripMark.StrokeEndLineCap = [System.Windows.Media.PenLineCap]::Round
+$grip.Child = $gripMark
+$outerGrid.Children.Add($grip) | Out-Null
+$win.Content = $outerGrid
+
+$script:RzOn = $false
+$grip.Add_MouseLeftButtonDown({
+    Guard {
+      $script:RzOn = $true
+      $cp = [System.Windows.Forms.Cursor]::Position
+      $script:RzLast = $cp.X
+      $grip.CaptureMouse() | Out-Null
+    }
+  })
+$grip.Add_MouseMove({
+    if (-not $script:RzOn) { return }
+    Guard {
+      $cp = [System.Windows.Forms.Cursor]::Position
+      $dip = 1.0
+      try { $dip = [System.Windows.PresentationSource]::FromVisual($win).CompositionTarget.TransformToDevice.M11 } catch { }
+      if (-not ($dip -gt 0)) { $dip = 1.0 }
+      if ($null -eq $script:RzLast) { $script:RzLast = $cp.X }
+      Resize-By (($cp.X - $script:RzLast) / $dip)
+      $script:RzLast = $cp.X
+    }
+  })
+$grip.Add_MouseLeftButtonUp({
+    Guard {
+      if ($script:RzOn) {
+        $script:RzOn = $false
+        $grip.ReleaseMouseCapture() | Out-Null
+        Clamp-ToScreen
+        Save-Size
+      }
+    }
+  })
+$win.Add_MouseEnter({ Guard { if (-not $script:RzOn) { $grip.Opacity = 1 } } })
+$win.Add_MouseLeave({ Guard { if (-not $script:RzOn) { $grip.Opacity = 0.35 } } })
 $win.Add_Closed({
+    try { if ($script:HotReg) { [OwpHot]::UnregisterHotKey($script:WinHandle, $script:HotId) | Out-Null } } catch { }
     $tray.Visible = $false
     $tray.Dispose()
     [System.Windows.Application]::Current.Shutdown()
@@ -381,10 +520,38 @@ public class OwpTop {
 }
 '@
 if (-not ('OwpTop' -as [type])) { Add-Type -TypeDefinition $topSig }
+$hotSig = @'
+using System;
+using System.Runtime.InteropServices;
+public class OwpHot {
+  [DllImport("kernel32.dll")] public static extern uint GetLastError();
+  [DllImport("user32.dll")] public static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
+  [DllImport("user32.dll")] public static extern bool UnregisterHotKey(IntPtr hWnd, int id);
+}
+'@
+if (-not ('OwpHot' -as [type])) { Add-Type -TypeDefinition $hotSig }
+$script:HotId = 0x4F57
+$script:HotReg = $false
+
 $win.Add_Loaded({
     try {
       $handle = (New-Object System.Windows.Interop.WindowInteropHelper($win)).Handle
       [OwpTop]::SetWindowPos($handle, [IntPtr](-1), 0, 0, 0, 0, 0x0013) | Out-Null
+      $script:WinHandle = $handle
+      $script:HotReg = [OwpHot]::RegisterHotKey($handle, $script:HotId, 0x0003, 0x48)
+      $script:HotErr = [OwpHot]::GetLastError()
+      if (-not $script:HotReg) {
+        $script:HotId = $script:HotId + 1
+        $script:HotReg = [OwpHot]::RegisterHotKey($handle, $script:HotId, 0x0003, 0x48)
+      }
+      $srcHook = [System.Windows.Interop.HwndSource]::FromHwnd($handle)
+      if ($srcHook) {
+        $srcHook.AddHook([System.Windows.Interop.HwndSourceHook]{
+            param($h, $msg, $w, $l, [ref]$handled)
+            if ($msg -eq 0x0312) { $handled.Value = $true; Guard { Toggle-Widget } }
+            return [IntPtr]::Zero
+          })
+      }
     } catch { }
   })
 
@@ -409,6 +576,60 @@ $timer = New-Object System.Windows.Threading.DispatcherTimer
 $timer.Interval = [TimeSpan]::FromSeconds(1)
 $timer.Add_Tick({ Update-Ui })
 $timer.Start()
+
+$evTimer = New-Object System.Windows.Threading.DispatcherTimer
+$evTimer.Interval = [TimeSpan]::FromMilliseconds(700)
+$evTimer.Add_Tick({
+    if ($script:ShowEvent.WaitOne(0)) { Guard { Show-Widget } }
+  })
+$evTimer.Start()
+
+if ($SelfTest) {
+  $win.Add_Loaded({
+      $script:StTimer = New-Object System.Windows.Threading.DispatcherTimer
+      $script:StTimer.Interval = [TimeSpan]::FromMilliseconds(800)
+      $script:StTimer.Add_Tick({
+          $script:StTimer.Stop()
+          $report = [ordered]@{ mode = 'selftest' }
+          try {
+            $report.sizeBefore = [double]$script:Size
+            Resize-By 150
+            $report.sizeAfterDrag = [double]$script:Size
+            $report.windowW = [math]::Round($win.ActualWidth, 1)
+            $report.windowH = [math]::Round($win.ActualHeight, 1)
+            $report.overlayChildren = $outerGrid.Children.Count
+            $report.gripExists = ($null -ne $grip)
+            $grip.Opacity = 1
+            $report.hotkeyRegistered = [bool]$script:HotReg
+            $report.hotkeyErr = [int]$script:HotErr
+            $report.singleInstance = [bool]$script:IsFirst
+            $report.trayVisible = [bool]$tray.Visible
+            $report.trayHasCustomIcon = ($null -ne $tray.Icon)
+            Hide-Widget
+            $report.hiddenIsVisible = [bool]$win.IsVisible
+            Show-Widget
+            $report.shownIsVisible = [bool]$win.IsVisible
+            $report.left = [math]::Round($win.Left, 1)
+            $report.top = [math]::Round($win.Top, 1)
+            try {
+              $rtb = New-Object System.Windows.Media.Imaging.RenderTargetBitmap ([int]$win.ActualWidth), ([int]$win.ActualHeight), 96, 96, ([System.Windows.Media.PixelFormats]::Pbgra32)
+              $rtb.Render($outerGrid)
+              $enc = New-Object System.Windows.Media.Imaging.PngBitmapEncoder
+              $enc.Frames.Add([System.Windows.Media.Imaging.BitmapFrame]::Create($rtb))
+              $fs = [System.IO.File]::Create((Join-Path $ScriptDir 'selftest.png'))
+              $enc.Save($fs)
+              $fs.Close()
+              $report.render = 'ok'
+            } catch { $report.render = $_.Exception.Message }
+          } catch {
+            $report.boom = $_.Exception.Message
+          }
+          ($report | ConvertTo-Json -Compress) | Set-Content -Path (Join-Path $ScriptDir 'selftest.json') -Encoding UTF8
+          $win.Close()
+        })
+      $script:StTimer.Start()
+    })
+}
 
 $app = New-Object System.Windows.Application
 $win.ShowDialog() | Out-Null
