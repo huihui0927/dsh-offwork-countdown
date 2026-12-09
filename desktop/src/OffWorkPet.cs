@@ -388,6 +388,7 @@ namespace OffWorkPet
         void OnRightClick(object sender, MouseButtonEventArgs e)
         {
             e.Handled = true;
+            try { if (!win.IsActive) win.Activate(); } catch { }
             ShowPetMenu();
         }
 
