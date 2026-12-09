@@ -8,8 +8,11 @@ Add-Type -AssemblyName WindowsBase
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 
+$script:Version = '0.5.1'
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Definition
+$script:Root = $ScriptDir
 $PetPath = Join-Path $ScriptDir 'pet.png'
+$script:PetPath = $PetPath
 $ConfigPath = Join-Path $ScriptDir 'settings.json'
 
 $DEF = @{ start = '09:30'; hours = 8; size = 0.6; x = -1; y = -1 }
@@ -180,21 +183,69 @@ function Apply-Size {
 }
 
 function Hide-Widget {
-  $win.Hide()
+  Log 'hide requested'
+  if ($script:Mini) { return }
+  $script:Mini = $true
+  try {
+    $rootEl.Visibility = [System.Windows.Visibility]::Collapsed
+    $grip.Visibility = [System.Windows.Visibility]::Collapsed
+    $miniDot.Visibility = [System.Windows.Visibility]::Visible
+    $win.UpdateLayout()
+    Clamp-ToScreen
+  } catch { }
   Try-Balloon
+  Write-Status
 }
 
 function Show-Widget {
-  $win.Show()
-  $win.Activate()
+  Log 'show requested'
+  if ($script:Mini) {
+    $script:Mini = $false
+    try {
+      $miniDot.Visibility = [System.Windows.Visibility]::Collapsed
+      $rootEl.Visibility = [System.Windows.Visibility]::Visible
+      $grip.Visibility = [System.Windows.Visibility]::Visible
+      $win.UpdateLayout()
+      Clamp-ToScreen
+    } catch { }
+    Write-Status
+  }
+  if (-not $win.IsVisible) { $win.Show() }
   try {
     $hs = (New-Object System.Windows.Interop.WindowInteropHelper($win)).Handle
     [OwpTop]::SetWindowPos($hs, [IntPtr](-1), 0, 0, 0, 0, 0x0013) | Out-Null
   } catch { }
+  Log 'show done'
 }
 
 function Toggle-Widget {
-  if ($win.IsVisible) { Hide-Widget } else { Show-Widget }
+  Log ('toggle, mini=' + $script:Mini)
+  if ($script:Mini) { Show-Widget } else { Hide-Widget }
+}
+
+$script:Mini = $false
+
+function Log([string]$msg) {
+  try {
+    Add-Content -Path (Join-Path $script:Root 'error.log') -Value ("[" + (Get-Date).ToString('HH:mm:ss') + "] " + $msg) -Encoding UTF8
+  } catch { }
+}
+
+function Write-Status {
+  try {
+    $o = [ordered]@{
+      version = $script:Version
+      pid = $PID
+      time = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss')
+      size = [double]$script:Size
+      mini = [bool]$script:Mini
+      hotkeyOk = [bool]$script:HotReg
+      hotkeyCombo = [string]$script:HotCombo
+      hotkeyErr = [int]$script:HotErr
+      win = @{ left = [math]::Round($win.Left, 1); top = [math]::Round($win.Top, 1); w = [math]::Round($win.ActualWidth, 1); h = [math]::Round($win.ActualHeight, 1) }
+    }
+    ($o | ConvertTo-Json -Depth 4) | Set-Content -Path (Join-Path $script:Root 'status.json') -Encoding UTF8
+  } catch { }
 }
 
 $script:BalloonShown = $false
@@ -298,6 +349,7 @@ function Set-Hours([double]$h) {
 
 # ---------- 错误兜底 ----------
 function Report-Error([object]$err) {
+  Log ('ERR ' + $err.Exception.Message + ' @ ' + $err.InvocationInfo.ScriptLineNumber)
   $msg = ''
   try { $msg = $err.Exception.Message } catch { $msg = [string]$err }
   try { $tray.ShowBalloonTip(4000, '下班小女仆', ('出错了：' + $msg), [System.Windows.Forms.ToolTipIcon]::Warning) } catch { }
@@ -438,6 +490,8 @@ $tray.Add_DoubleClick({ Guard { Show-Widget } })
 
 # ---------- 交互 ----------
 $win.Add_MouseLeftButtonDown({
+    if ($script:RzOn) { return }          # 正在拖手柄缩放，不要拖动窗口
+    if ($script:Mini) { return }          # 迷你圆点模式：点=还原
     try {
       $win.DragMove()
       Save-Position
@@ -450,17 +504,19 @@ $outerGrid = New-Object System.Windows.Controls.Grid
 $win.Content = $null
 $outerGrid.Children.Add($rootEl) | Out-Null
 $grip = New-Object System.Windows.Controls.Border
-$grip.Width = 30
-$grip.Height = 30
+$grip.Width = 40
+$grip.Height = 40
 $grip.CornerRadius = [System.Windows.CornerRadius]::new(8, 0, 8, 0)
 $grip.HorizontalAlignment = [System.Windows.HorizontalAlignment]::Right
 $grip.VerticalAlignment = [System.Windows.VerticalAlignment]::Bottom
-$grip.Background = [System.Windows.Media.BrushConverter]::new().ConvertFromString('#33FFFFFF')
+$grip.Background = [System.Windows.Media.BrushConverter]::new().ConvertFromString('#FFFFFFFF')
+$grip.BorderBrush = [System.Windows.Media.BrushConverter]::new().ConvertFromString('#994A6FA5')
+$grip.BorderThickness = [System.Windows.Thickness]::new(1.5)
 $grip.Cursor = [System.Windows.Input.Cursors]::SizeNWSE
 $grip.ToolTip = '拖动这个角可以缩放（滚轮也行）'
-$grip.Opacity = 0.35
+$grip.Opacity = 0.55
 $gripMark = New-Object System.Windows.Shapes.Path
-$gripMark.Data = [System.Windows.Media.Geometry]::Parse('M 9,30 L 30,9 M 19,30 L 30,19')
+$gripMark.Data = [System.Windows.Media.Geometry]::Parse('M 12,40 L 40,12 M 24,40 L 40,24 M 34,40 L 40,34')
 $gripMark.Stroke = [System.Windows.Media.BrushConverter]::new().ConvertFromString('#3E5F8F')
 $gripMark.StrokeThickness = 2.5
 $gripMark.HorizontalAlignment = [System.Windows.HorizontalAlignment]::Left
@@ -469,42 +525,102 @@ $gripMark.StrokeStartLineCap = [System.Windows.Media.PenLineCap]::Round
 $gripMark.StrokeEndLineCap = [System.Windows.Media.PenLineCap]::Round
 $grip.Child = $gripMark
 $outerGrid.Children.Add($grip) | Out-Null
+
+$miniDot = New-Object System.Windows.Controls.Border
+$miniDot.Width = 60
+$miniDot.Height = 60
+$miniDot.CornerRadius = [System.Windows.CornerRadius]::new(30)
+$miniDot.Background = [System.Windows.Media.BrushConverter]::new().ConvertFromString('#F2FFFFFF')
+$miniDot.BorderBrush = [System.Windows.Media.BrushConverter]::new().ConvertFromString('#B33E5F8F')
+$miniDot.BorderThickness = [System.Windows.Thickness]::new(2.5)
+$miniDot.HorizontalAlignment = [System.Windows.HorizontalAlignment]::Center
+$miniDot.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+$miniDot.Cursor = [System.Windows.Input.Cursors]::Hand
+$miniDot.Visibility = [System.Windows.Visibility]::Collapsed
+$miniDot.ToolTip = '单击展开小女仆'
+$miniFace = New-Object System.Windows.Controls.Border
+$miniFace.CornerRadius = [System.Windows.CornerRadius]::new(26)
+$miniFace.Margin = [System.Windows.Thickness]::new(3)
+$faceBrush = New-Object System.Windows.Media.ImageBrush
+try {
+  $faceBrush.ImageSource = New-Object System.Windows.Media.Imaging.BitmapImage ([Uri]$script:PetPath)
+  $faceBrush.Viewbox = [System.Windows.Rect]::new(0.255, 0.105, 0.50, 0.43)
+  $faceBrush.ViewboxUnits = [System.Windows.Media.BrushMappingMode]::RelativeToBoundingBox
+  $faceBrush.Stretch = [System.Windows.Media.Stretch]::UniformToFill
+  $miniFace.Background = $faceBrush
+} catch { $miniFace.Background = [System.Windows.Media.BrushConverter]::new().ConvertFromString('#8FB3E8') }
+$miniDot.Child = $miniFace
+$miniDot.Add_MouseLeftButtonUp({
+    Guard {
+      $win.Dispatcher.BeginInvoke([System.Action]{ Guard { Show-Widget } }) | Out-Null
+    }
+  })
+$outerGrid.Children.Add($miniDot) | Out-Null
 $win.Content = $outerGrid
 
 $script:RzOn = $false
-$grip.Add_MouseLeftButtonDown({
+$script:RzTimer = New-Object System.Windows.Threading.DispatcherTimer
+$script:RzTimer.Interval = [TimeSpan]::FromMilliseconds(25)
+$script:RzTimer.Add_Tick({
     Guard {
-      $script:RzOn = $true
-      $cp = [System.Windows.Forms.Cursor]::Position
-      $script:RzLast = $cp.X
-      $grip.CaptureMouse() | Out-Null
-    }
-  })
-$grip.Add_MouseMove({
-    if (-not $script:RzOn) { return }
-    Guard {
+      if (-not $script:RzOn) { $script:RzTimer.Stop(); return }
+      $pressing = ([System.Windows.Forms.Control]::MouseButtons -band [System.Windows.Forms.MouseButtons]::Left) -ne 0
+      if (-not $pressing) {
+        # 松开：收尾并落盘
+        $script:RzOn = $false
+        $script:RzTimer.Stop()
+        Clamp-ToScreen
+        Save-Size
+        Write-Status
+        return
+      }
       $cp = [System.Windows.Forms.Cursor]::Position
       $dip = 1.0
       try { $dip = [System.Windows.PresentationSource]::FromVisual($win).CompositionTarget.TransformToDevice.M11 } catch { }
       if (-not ($dip -gt 0)) { $dip = 1.0 }
-      if ($null -eq $script:RzLast) { $script:RzLast = $cp.X }
-      Resize-By (($cp.X - $script:RzLast) / $dip)
-      $script:RzLast = $cp.X
+      $dx = ($cp.X - $script:RzStartPt.X) / $dip
+      $dy = ($cp.Y - $script:RzStartPt.Y) / $dip
+      $delta = [Math]::Max($dx, $dy)
+      $want = (250.0 * [double]$script:RzStartSize + $delta) / 250.0
+      $script:Size = Clamp-Size $want
+      $rootScale.ScaleX = $script:Size
+      $rootScale.ScaleY = $script:Size
+      $win.UpdateLayout()
+      Clamp-ToScreen
+    }
+  })
+
+$grip.Add_MouseLeftButtonDown({
+    param($s, $e)
+    Guard {
+      $script:RzOn = $true
+      $script:RzStartSize = [double]$script:Size
+      $script:RzStartPt = [System.Windows.Forms.Cursor]::Position
+      $script:RzTimer.Start()
+      if ($e) { $e.Handled = $true }
+      Write-Status
     }
   })
 $grip.Add_MouseLeftButtonUp({
     Guard {
       if ($script:RzOn) {
         $script:RzOn = $false
-        $grip.ReleaseMouseCapture() | Out-Null
+        $script:RzTimer.Stop()
         Clamp-ToScreen
         Save-Size
+        Write-Status
       }
     }
   })
 $win.Add_MouseEnter({ Guard { if (-not $script:RzOn) { $grip.Opacity = 1 } } })
-$win.Add_MouseLeave({ Guard { if (-not $script:RzOn) { $grip.Opacity = 0.35 } } })
+$win.Add_MouseLeave({ Guard { if (-not $script:RzOn) { $grip.Opacity = 0.55 } } })
+[System.AppDomain]::CurrentDomain.add_UnhandledException({
+    param($s2, $e2)
+    Log ('CRASH ' + $e2.ExceptionObject.ToString())
+  })
+$win.Add_Closing({ Log 'window closing' })
 $win.Add_Closed({
+    Log 'window closed'
     try { if ($script:HotReg) { [OwpHot]::UnregisterHotKey($script:WinHandle, $script:HotId) | Out-Null } } catch { }
     $tray.Visible = $false
     $tray.Dispose()
@@ -532,26 +648,42 @@ public class OwpHot {
 if (-not ('OwpHot' -as [type])) { Add-Type -TypeDefinition $hotSig }
 $script:HotId = 0x4F57
 $script:HotReg = $false
+$script:HotCombo = ''
+$script:HotErr = 0
+$script:HotCombos = @(
+  @{ name = 'Ctrl+Alt+H'; mods = 0x0003; vk = 0x48 },
+  @{ name = 'Ctrl+Shift+H'; mods = 0x0006; vk = 0x48 },
+  @{ name = 'Ctrl+Alt+Shift+H'; mods = 0x0007; vk = 0x48 }
+)
 
 $win.Add_Loaded({
     try {
       $handle = (New-Object System.Windows.Interop.WindowInteropHelper($win)).Handle
       [OwpTop]::SetWindowPos($handle, [IntPtr](-1), 0, 0, 0, 0, 0x0013) | Out-Null
       $script:WinHandle = $handle
-      $script:HotReg = [OwpHot]::RegisterHotKey($handle, $script:HotId, 0x0003, 0x48)
-      $script:HotErr = [OwpHot]::GetLastError()
-      if (-not $script:HotReg) {
+      foreach ($c in $script:HotCombos) {
         $script:HotId = $script:HotId + 1
-        $script:HotReg = [OwpHot]::RegisterHotKey($handle, $script:HotId, 0x0003, 0x48)
+        $ok = [OwpHot]::RegisterHotKey($handle, $script:HotId, [uint32]$c.mods, [uint32]$c.vk)
+        if ($ok) { $script:HotReg = $true; $script:HotCombo = $c.name; break }
+        $script:HotErr = [OwpHot]::GetLastError()
+      }
+      if (-not $script:HotReg) {
+        try { Add-Content -Path (Join-Path $script:Root 'error.log') -Value ("[$((Get-Date).ToString('HH:mm:ss'))] 热键全部注册失败 err=$($script:HotErr)（可能被其它软件占用）") -Encoding UTF8 } catch { }
       }
       $srcHook = [System.Windows.Interop.HwndSource]::FromHwnd($handle)
       if ($srcHook) {
-        $srcHook.AddHook([System.Windows.Interop.HwndSourceHook]{
-            param($h, $msg, $w, $l, [ref]$handled)
-            if ($msg -eq 0x0312) { $handled.Value = $true; Guard { Toggle-Widget } }
-            return [IntPtr]::Zero
-          })
+        $script:HookDelegate = [System.Windows.Interop.HwndSourceHook]{
+          param($h, $msg, $w, $l, [ref]$handled)
+          if ($msg -eq 0x0312) {
+            $handled.Value = $true
+            $win.Dispatcher.BeginInvoke([System.Action]{ Guard { Toggle-Widget } }) | Out-Null
+          }
+          return [IntPtr]::Zero
+        }
+        $srcHook.AddHook($script:HookDelegate)
+        $script:HookSource = $srcHook
       }
+      Write-Status
     } catch { }
   })
 
@@ -574,7 +706,16 @@ if ($script:Cfg.x -ge 0 -and $script:Cfg.y -ge 0) {
 Update-Ui
 $timer = New-Object System.Windows.Threading.DispatcherTimer
 $timer.Interval = [TimeSpan]::FromSeconds(1)
-$timer.Add_Tick({ Update-Ui })
+$timer.Add_Tick({
+    Guard {
+      Update-Ui
+      $now = Get-Date
+      if ($null -eq $script:LastStatus -or ($now - $script:LastStatus).TotalSeconds -ge 2) {
+        $script:LastStatus = $now
+        Write-Status
+      }
+    }
+  })
 $timer.Start()
 
 $evTimer = New-Object System.Windows.Threading.DispatcherTimer
@@ -606,9 +747,28 @@ if ($SelfTest) {
             $report.trayVisible = [bool]$tray.Visible
             $report.trayHasCustomIcon = ($null -ne $tray.Icon)
             Hide-Widget
-            $report.hiddenIsVisible = [bool]$win.IsVisible
+            $report.miniAfterHide = [bool]$script:Mini
+            $report.miniDotVisible = ($miniDot.Visibility.ToString() -eq 'Visible')
+            $report.petHidden = ($rootEl.Visibility.ToString() -eq 'Collapsed')
+            $report.miniWinW = [math]::Round($win.ActualWidth, 1)
+            $report.miniWinH = [math]::Round($win.ActualHeight, 1)
+            $report.windowStillVisible = [bool]$win.IsVisible
+            try {
+              $rtb2 = New-Object System.Windows.Media.Imaging.RenderTargetBitmap ([int]$win.ActualWidth), ([int]$win.ActualHeight), 96, 96, ([System.Windows.Media.PixelFormats]::Pbgra32)
+              $rtb2.Render($outerGrid)
+              $enc2 = New-Object System.Windows.Media.Imaging.PngBitmapEncoder
+              $enc2.Frames.Add([System.Windows.Media.Imaging.BitmapFrame]::Create($rtb2))
+              $fs2 = [System.IO.File]::Create((Join-Path $ScriptDir 'selftest-mini.png'))
+              $enc2.Save($fs2)
+              $fs2.Close()
+              $report.renderMini = 'ok'
+            } catch { $report.renderMini = $_.Exception.Message }
             Show-Widget
+            $report.miniAfterShow = [bool]$script:Mini
+            $report.petBack = ($rootEl.Visibility.ToString() -eq 'Visible')
+            $report.gripBack = ($grip.Visibility.ToString() -eq 'Visible')
             $report.shownIsVisible = [bool]$win.IsVisible
+            $report.hotkeyCombo = [string]$script:HotCombo
             $report.left = [math]::Round($win.Left, 1)
             $report.top = [math]::Round($win.Top, 1)
             try {
