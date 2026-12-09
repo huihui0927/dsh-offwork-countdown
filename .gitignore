@@ -1,0 +1,13 @@
+# 运行时个人数据
+desktop/settings.json
+desktop/error.log
+
+# 构建/调试残留
+node_modules/
+*.log
+preview/
+dist/
+tools/shot.ps1
+tools/diag*.cjs
+tools/verify-install.cjs
+tools/patch-delegate.cjs
