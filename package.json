@@ -1,0 +1,36 @@
+{
+  "name": "dsh-offwork-countdown",
+  "version": "0.4.0",
+  "private": true,
+  "type": "module",
+  "description": "桌面悬浮的下班倒计时小女仆：输入上班时间，自动为 8 / 8.5 小时工作制倒计时，举牌显示剩余时间，大小 8%–150% 可调（最小约 20×27px，默认 60%）。",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md"
+  ],
+  "icon": "./icon.svg",
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-slots",
+        "@deepseek-ai/dsh-client-ui-conversation"
+      ]
+    }
+  }
+}
